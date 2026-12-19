@@ -1,0 +1,52 @@
+﻿name: build-3ds
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install packaging tools
+        run: |
+          apt-get update
+          apt-get install -y imagemagick ffmpeg
+          dkp-pacman -Sy --noconfirm 3dstools libctru citro3d || true
+
+      - name: Build 3dsx
+        run: |
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITARM=$DEVKITPRO/devkitARM
+          make clean
+          make -j4
+
+      - name: Create placeholder assets and CIA
+        run: |
+          export DEVKITPRO=/opt/devkitpro
+          export PATH="$DEVKITPRO/tools/bin:$PATH"
+          mkdir -p build assets
+          # Non-infringing placeholders (no Simpsons/Road Rage art)
+          convert -size 256x128 xc:'#2b6cb0' -fill white -gravity center -pointsize 24 -annotate 0 "SRR 3DS\nPrototype" assets/banner.png
+          convert -size 48x48 xc:'#f6c84c' -fill black -gravity center -pointsize 14 -annotate 0 "SRR" assets/icon.png
+          ffmpeg -y -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -acodec pcm_s16le assets/audio.wav
+          bannertool makebanner -i assets/banner.png -a assets/audio.wav -o build/banner.bnr || bannertool makebanner -i assets/banner.png -o build/banner.bnr
+          bannertool makesmdh -s "Simpsons Road Rage 3DS" -l "Native 3DS driving prototype scaffold" -p "OpenCode" -i assets/icon.png -o build/icon.icn
+          makerom -f cia -o SimpsonsRoadRage.cia -DAPP_ENCRYPTED=false -target t -exefslogo -elf SimpsonsRoadRage.elf -icon build/icon.icn -banner build/banner.bnr -rsf tools/template.rsf
+          ls -la SimpsonsRoadRage.*
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SimpsonsRoadRage-3ds
+          path: |
+            SimpsonsRoadRage.3dsx
+            SimpsonsRoadRage.smdh
+            SimpsonsRoadRage.elf
+            SimpsonsRoadRage.cia
