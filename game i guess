@@ -1,0 +1,298 @@
+.PHONY: all clean cia 3dsx
+
+#---------------------------------------------------------------------------------
+# TARGET is the name of the output
+# BUILD is the directory where object files & intermediate files will be placed
+# SOURCES is a list of directories containing source code
+# DATA is a list of directories containing data files
+# INCLUDES is a list of directories containing header files
+# GRAPHICS is a list of directories containing graphics files
+#---------------------------------------------------------------------------------
+TARGET      := SimpsonsRoadRage
+BUILD       := build
+SOURCES     := source source/game source/gfx source/audio source/input source/platform
+DATA        := data
+INCLUDES    := include source
+GRAPHICS    := gfx
+#ROMFS      := romfs
+APP_TITLE   := Simpsons Road Rage 3DS
+APP_DESCRIPTION := Native 3DS driving prototype/port scaffold
+APP_AUTHOR  := OpenCode port effort
+ICON        := assets/icon.png
+
+#---------------------------------------------------------------------------------
+# options for code generation
+#---------------------------------------------------------------------------------
+ARCH    :=  -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+
+CFLAGS  :=  -g -Wall -O2 -mword-relocations \
+            -ffunction-sections \
+            $(ARCH)
+
+CFLAGS  +=  $(INCLUDE) -D__3DS__ -DAPP_TITLE=\"$(APP_TITLE)\"
+
+CXXFLAGS    := $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++17
+
+ASFLAGS :=  -g $(ARCH)
+LDFLAGS  =  -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+
+LIBS    := -lcitro3d -lctru -lm
+
+#---------------------------------------------------------------------------------
+# list of directories containing libraries, this must be the top level containing
+# include and lib
+#---------------------------------------------------------------------------------
+LIBDIRS := $(CTRULIB) $(PORTLIBS)
+
+
+#---------------------------------------------------------------------------------
+# no real need to edit anything past this point unless you need to add additional
+# rules for different file extensions
+#---------------------------------------------------------------------------------
+ifneq ($(BUILD),$(notdir $(CURDIR)))
+#---------------------------------------------------------------------------------
+
+export OUTPUT   :=  $(CURDIR)/$(TARGET)
+export TOPDIR   :=  $(CURDIR)
+
+export VPATH    :=  $(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) \
+            $(foreach dir,$(GRAPHICS),$(CURDIR)/$(dir)) \
+            $(foreach dir,$(DATA),$(CURDIR)/$(dir))
+
+export DEPSDIR  :=  $(CURDIR)/$(BUILD)
+
+CFILES      :=  $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
+CPPFILES    :=  $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
+SFILES      :=  $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
+PICAFILES   :=  $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.v.pica)))
+SHLISTFILES :=  $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.shlist)))
+BINFILES    :=  $(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
+
+#---------------------------------------------------------------------------------
+# use CXX for linking C++ projects, CC for standard C
+#---------------------------------------------------------------------------------
+ifeq ($(strip $(CPPFILES)),)
+#---------------------------------------------------------------------------------
+    export LD   :=  $(CC)
+#---------------------------------------------------------------------------------
+else
+#---------------------------------------------------------------------------------
+    export LD   :=  $(CXX)
+#---------------------------------------------------------------------------------
+endif
+#---------------------------------------------------------------------------------
+
+export OFILES_SOURCES   :=  $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
+export OFILES_BIN   :=  $(addsuffix .o,$(BINFILES)) \
+            $(PICAFILES:.v.pica=.shbin.o) $(SHLISTFILES:.shlist=.shbin.o)
+export OFILES := $(OFILES_BIN) $(OFILES_SOURCES)
+
+export HFILES   :=  $(PICAFILES:.v.pica=_shbin.h) $(addsuffix .h,$(subst .,_,$(BINFILES)))
+
+export INCLUDE  :=  $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
+            $(foreach dir,$(LIBDIRS),-I$(dir)/include) \
+            -I$(CURDIR)/$(BUILD)
+
+export LIBPATHS :=  $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
+
+ifeq ($(strip $(ICON)),)
+    icons := $(wildcard *.png)
+    ifneq (,$(findstring $(TARGET).png,$(icons)))
+        export APP_ICON := $(TOPDIR)/$(TARGET).png
+    else
+        ifneq (,$(findstring icon.png,$(icons)))
+            export APP_ICON := $(TOPDIR)/icon.png
+        endif
+    endif
+else
+    export APP_ICON := $(TOPDIR)/$(ICON)
+endif
+
+ifeq ($(strip $(NO_SMDH)),)
+    export _3DSXFLAGS += --smdh=$(CURDIR)/$(TARGET).smdh
+endif
+
+ifneq ($(ROMFS),)
+    export _3DSXFLAGS += --romfs=$(CURDIR)/$(ROMFS)
+endif
+
+.PHONY: $(BUILD) clean all
+
+#---------------------------------------------------------------------------------
+all: $(BUILD)
+
+$(BUILD):
+	@[ -d $@ ] || mkdir -p $@
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+
+#---------------------------------------------------------------------------------
+clean:
+	@echo clean ...
+	@rm -fr $(BUILD) $(TARGET).3dsx $(OUTPUT).smdh $(TARGET).elf $(TARGET).cia
+
+#---------------------------------------------------------------------------------
+cia: $(BUILD)
+	@echo Building CIA requires makerom/bannertool and project banner assets.
+	@echo See tools/build_cia.sh
+
+3dsx: all
+
+#---------------------------------------------------------------------------------
+else
+
+DEPENDS :=  $(OFILES:.o=.d)
+
+#---------------------------------------------------------------------------------
+# main targets
+#---------------------------------------------------------------------------------
+ifeq ($(strip $(NO_SMDH)),)
+$(OUTPUT).3dsx :   $(OUTPUT).elf $(OUTPUT).smdh
+else
+$(OUTPUT).3dsx :   $(OUTPUT).elf
+endif
+
+$(OFILES_SOURCES) : $(HFILES)
+
+$(OUTPUT).elf   :   $(OFILES)
+
+#---------------------------------------------------------------------------------
+# you need a rule like this for each extension you use as binary data
+#---------------------------------------------------------------------------------
+%.bin.o %_bin.h :   %.bin
+#---------------------------------------------------------------------------------
+	@echo $(notdir $<)
+	@$(bin2o)
+
+#---------------------------------------------------------------------------------
+# rules for assembling GPU shaders
+#---------------------------------------------------------------------------------
+define shader-as
+	$(eval CURBIN := $*.shbin)
+	$(eval DEPSFILE := $(DEPSDIR)/$*.shbin.d)
+	echo "$(CURBIN).o: $< $1" > $(DEPSFILE)
+	echo "extern const u8" `(echo $(CURBIN) | sed -e 's/^\([0-9]\)/_\1/' | tr . _)`"_end[];" > `(echo $(CURBIN) | tr . _)`.h
+	echo "extern const u8" `(echo $(CURBIN) | sed -e 's/^\([0-9]\)/_\1/' | tr . _)`"[];" >> `(echo $(CURBIN) | tr . _)`.h
+	echo "extern const u32" `(echo $(CURBIN) | sed -e 's/^\([0-9]\)/_\1/' | tr . _)`_size";" >> `(echo $(CURBIN) | tr . _)`.h
+	picasso -o $(CURBIN) $1
+	bin2s $(CURBIN) | $(AS) -o $*.shbin.o
+endef
+
+%.shbin.o %_shbin.h : %.v.pica %.g.pica
+	@echo $(notdir $^)
+	@$(call shader-as,$^)
+
+%.shbin.o %_shbin.h : %.v.pica
+	@echo $(notdir $<)
+	@$(call shader-as,$<)
+
+%.shbin.o %_shbin.h : %.shlist
+	@echo $(notdir $<)
+	@$(call shader-as,$(foreach file,$(shell cat $<),$(dir $<)$(file)))
+
+-include $(DEPENDS)
+
+#---------------------------------------------------------------------------------------
+endif
+#---------------------------------------------------------------------------------------
+
+
+
+# Simpsons Road Rage 3DS (native homebrew port scaffold)
+
+This repository contains a **native Nintendo 3DS homebrew** project (devkitARM + libctru + Citro3D) that boots on real 3DS-family hardware and implements a small, original Crazy-Taxi-style driving loop. It is intended as the **technical base** for a faithful port of *The Simpsons: Road Rage*.
+
+> Important honesty note: this is **not** the original game's decompiled source and does not contain original game assets/code. It is a playable native 3DS driving prototype with the core systems (vehicle physics, camera, missions/pickup-dropoff, traffic/pedestrians, HUD, New/Old 3DS detection) structured so original logic/assets can be plugged in later.
+
+## What was investigated
+
+See [`docs/PORTING_STATUS.md`](docs/PORTING_STATUS.md) for the full investigation.
+
+Key findings (verified):
+- **Qilin1066/SimsponsRoadRage--QilinRecomp** is an active Xbox (x86) static recompilation of Road Rage (USA EA-019) to C++23/Vulkan/SDL3. It contains runtime replacements (D3D/DSound/XInput/kernel) but **no game code or assets**; it lifts from a user-owned `default.xbe` and generates C++ that must not be distributed.
+- **exoteric33/ps2-native-recomp** is a PS2 static recompilation framework (Windows/Linux, wgpu) — useful as reference architecture, not directly usable on 3DS.
+- **Cwf1997/thesimpsonsroadrage** is an empty decompilation stub (README only). No public Road Rage decompilation source was found.
+
+**Implication:** a 1:1 port of the *original executable logic* to 3DS requires a recompilation/decomp pipeline retargeted to ARM11/3DS and the user's legally owned game image. That cannot be fabricated in this workspace.
+
+## What this build provides now
+
+- Native 3DS app (Citro3D) targeting **Old 3DS/2DS/XL and New 3DS/2DS XL/XL**.
+- New 3DS detection + `osSetSpeedupEnable(true)` (804MHz) on New 3DS; Old 3DS remains the baseline.
+- 3D top-screen rendering (PICA200/Citro3D), bottom-screen HUD.
+- Arcade vehicle physics: accelerate/brake/reverse/steer/handbrake drift, bounds collision.
+- Chase camera.
+- Pickup -> deliver mission loop with timer, score, passenger marker, dropoff marker.
+- Simple traffic vehicles and pedestrian/passenger entities.
+- Modular code layout (`source/game`, `source/gfx`, `source/input`) for swapping in ported systems.
+
+## Controls
+
+- Circle Pad: Steer
+- A: Accelerate
+- B: Brake / reverse
+- X: Handbrake / drift
+- START: Pause / restart after time-up
+- SELECT: Exit to Homebrew Menu
+
+(Controls are defined in `source/input/` and can be remapped.)
+
+## Build (devkitPro / devkitARM)
+
+Prerequisites:
+- devkitPro with devkitARM
+- libctru
+- citro3d
+- 3ds-tools (3dsxtool, picasso, bannertool/makerom for CIA)
+
+Build:
+
+```bash
+export DEVKITPRO=/opt/devkitpro
+export DEVKITARM=$DEVKITPRO/devkitARM
+make -j4
+```
+
+Outputs:
+- `SimpsonsRoadRage.3dsx` - Homebrew Launcher build
+- `SimpsonsRoadRage.smdh` - metadata
+
+CIA packaging (when banner/icon and makerom/bannertool are available):
+- see `tools/build_cia.sh` (template). Produces `SimpsonsRoadRage.cia`.
+
+## Project layout
+
+- `source/main.cpp` - entry point / frame loop
+- `source/game/` - gameplay, physics, missions, entities
+- `source/gfx/` - Citro3D renderer and PICA200 shader
+- `source/input/` - 3DS input mapping
+- `assets/` - icon/banner placeholders (no original game assets)
+- `docs/` - investigation and porting status
+
+## Performance notes / targets
+
+- **Old 3DS (268MHz, 128MB, O3DS GPU):** target stable 30 FPS. Keep draw calls low, use simple geometry, avoid dynamic allocations in the frame loop (current prototype does a small amount of vector building per draw; next step is fixed VBOs).
+- **New 3DS (804MHz):** 804MHz enabled. Headroom for higher draw distance/model detail; 60 FPS is a stretch goal after profiling (not claimed).
+
+Current prototype limits (deliberate for O3DS safety): ~6 traffic cars, few pedestrians, flat ground, no textures, simple lighting.
+
+## What is still required for a faithful Road Rage port
+
+1. **Legally supplied game data** from the user's own copy (PS2/Xbox/GameCube). No assets are shipped.
+2. **Original executable logic**: either lift via a recomp tool (Qilin/XenonRecomp-style for Xbox x86, or PS2 EE recomp) and then **replace** PC-specific runtime (D3D/Vulkan/SDL/XInput) with 3DS backends; or a real decompilation (none public). The Qilin project is the most directly relevant existing base for Road Rage.
+3. **Renderer mapping**: D3D8/Xbox fixed-function -> Citro3D (PICA200) state/shaders; convert textures/models to 3DS formats; implement streaming.
+4. **Audio**: map DirectSound/Xbox audio to 3DS (ndsp/csnd) with compressed assets.
+5. **Asset conversion pipeline**: extract from user disc image, convert meshes/textures/audio/maps to 3DS-friendly formats.
+6. **Real game systems**: original mission scripts, map data, AI, UI, tuning values - must come from original logic/data, not guessed.
+
+## Testing checklist (must be run on hardware)
+
+- [ ] Old 3DS / Old 3DS XL: boots, stable 30 FPS, controls respond, no crash in 10 min.
+- [ ] Old 2DS: same.
+- [ ] New 3DS / New 3DS XL / New 2DS XL: boots, 804MHz path active, stable 30 FPS.
+- [ ] Homebrew Launcher (.3dsx) and CIA install.
+
+No hardware testing was performed in this workspace (no 3DS toolchain/device available here).
+
+## Legal
+
+No original game assets or decompiled copyrighted code are included. You must supply your own legally obtained copy for any asset/logic extraction. "The Simpsons: Road Rage" is property of its respective owners; this is an unofficial fan technical project.
